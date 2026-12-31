@@ -1,0 +1,119 @@
+name: mod
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: criar arquivos
+        run: |
+          cat > TrocaFuncao.csproj <<'E'
+          <Project Sdk="Microsoft.NET.Sdk">
+            <PropertyGroup>
+              <TargetFramework>net6.0</TargetFramework>
+              <LangVersion>latest</LangVersion>
+            </PropertyGroup>
+            <ItemGroup>
+              <PackageReference Include="BepInEx.Unity.IL2CPP" Version="6.0.0-be.*" />
+              <PackageReference Include="AmongUs.GameLibs.Steam" Version="2026.9.29" PrivateAssets="all" />
+            </ItemGroup>
+          </Project>
+          E
+          cat > nuget.config <<'E'
+          <configuration>
+            <packageSources>
+              <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+              <add key="BepInEx" value="https://nuget.bepinex.dev/v3/index.json" />
+            </packageSources>
+          </configuration>
+          E
+          cat > Plugin.cs <<'E'
+          using System;
+          using AmongUs.GameOptions;
+          using BepInEx;
+          using BepInEx.Unity.IL2CPP;
+          using HarmonyLib;
+          using UnityEngine;
+
+          [BepInPlugin("local.trocafuncao", "TrocaFuncao", "0.1.0")]
+          public class Plugin : BasePlugin
+          {
+              public override void Load()
+              {
+                  new Harmony("local.trocafuncao").PatchAll();
+                  AddComponent<Menu>();
+              }
+          }
+
+          [HarmonyPatch(typeof(Constants), nameof(Constants.GetBroadcastVersion))]
+          static class VersaoModPatch
+          {
+              static void Postfix(ref int __result) => __result += 25;
+          }
+
+          [HarmonyPatch(typeof(Constants), nameof(Constants.IsVersionModded))]
+          static class SalaModPatch
+          {
+              static void Postfix(ref bool __result) => __result = true;
+          }
+
+          public class Menu : MonoBehaviour
+          {
+              public Menu(IntPtr ptr) : base(ptr) { }
+              bool aberto;
+
+              static readonly (string nome, RoleTypes tipo)[] Funcoes =
+              {
+                  ("Tripulante", RoleTypes.Crewmate),
+                  ("Cientista", RoleTypes.Scientist),
+                  ("Engenheiro", RoleTypes.Engineer),
+                  ("Impostor", RoleTypes.Impostor),
+                  ("Metamorfo", RoleTypes.Shapeshifter),
+                  ("Espectro", RoleTypes.Phantom),
+                  ("Vibora", RoleTypes.Viper),
+              };
+
+              void OnGUI()
+              {
+                  var cliente = AmongUsClient.Instance;
+                  var eu = PlayerControl.LocalPlayer;
+                  if (cliente == null || !cliente.AmHost || cliente.IsGamePublic) return;
+                  if (eu == null || eu.Data == null || eu.Data.IsDead) return;
+                  if (ShipStatus.Instance == null || MeetingHud.Instance != null) return;
+
+                  if (GUI.Button(new Rect(10, Screen.height / 2f, 110, 40), "Funcao")) aberto = !aberto;
+                  if (!aberto) return;
+
+                  float y = Screen.height / 2f - Funcoes.Length * 18;
+                  foreach (var (nome, tipo) in Funcoes)
+                  {
+                      if (GUI.Button(new Rect(130, y, 180, 34), nome) && PodeTrocar(eu, tipo))
+                      {
+                          eu.RpcSetRole(tipo, true);
+                          aberto = false;
+                      }
+                      y += 36;
+                  }
+              }
+
+              // Nao deixa o unico impostor virar tripulante (a partida acabaria)
+              static bool PodeTrocar(PlayerControl eu, RoleTypes tipo)
+              {
+                  bool viraTripulante = tipo == RoleTypes.Crewmate || tipo == RoleTypes.Scientist || tipo == RoleTypes.Engineer;
+                  if (!viraTripulante || eu.Data.Role == null || !eu.Data.Role.IsImpostor) return true;
+                  foreach (var p in PlayerControl.AllPlayerControls)
+                  {
+                      if (p.PlayerId == eu.PlayerId || p.Data == null || p.Data.IsDead || p.Data.Disconnected) continue;
+                      if (p.Data.Role != null && p.Data.Role.IsImpostor) return true;
+                  }
+                  return false;
+              }
+          }
+          E
+      - run: dotnet build TrocaFuncao.csproj -c Release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TrocaFuncao
+          path: bin/Release/net6.0/TrocaFuncao.dll
